@@ -1591,8 +1591,8 @@ body.elder-mode .em-disclaimer {
 
 <script>
 /*
-  听得清 ClearHear - 基于 heardit 音频内核
-  heardit_UI.html 前端 + v1.3.23 底层音频技术
+  听得清 ClearHear · 适老化助听 PWA
+  单文件零依赖 · 纯前端音频处理
   6-band WDRC + NAL-NL2 + Howl Detection + 啸叫保护
 */
 
@@ -1696,7 +1696,7 @@ const AudioEngine = {
   ctx:null, stream:null, source:null,
   userGain:1, deviceId:null, noiseSupp:'auto', micMode:'phone',
   howlSensitivity:HOWL_DEFAULT_SENSITIVITY,
-  hpf:null, hpf2:null, lpf:null, // v1.6.1: 对齐原作者两级高通，移除 notch/powerNotch/transientLimiter
+  hpf:null, hpf2:null, lpf:null, // v1.6.1: 采用两级高通，移除 notch/powerNotch/transientLimiter
   bands:[], monoMixer:null,
   leftEqs:[], rightEqs:[],
   highShelf:null, masterGain:null, protector:null,
@@ -1796,7 +1796,7 @@ const AudioEngine = {
     this.protector.release.value = 0.02;
 
     this.masterGain = this.ctx.createGain();
-    // v1.6.1: 对齐原作者稳态主增益 = userGain（原作者的 ×0.1 仅软启动起点，1s 后回到 userGain）
+    // v1.6.1: 稳态主增益 = userGain（×0.1 仅软启动起点，1s 后回到 userGain）
     this.masterGain.gain.value = this.userGain;
 
     this.outputAnalyser = this.ctx.createAnalyser();
@@ -1807,9 +1807,9 @@ const AudioEngine = {
     this.inputAnalyser.fftSize = 512;
     this.inputAnalyser.smoothingTimeConstant = 0.3;
 
-    // v1.6.1: 完整对齐原作者拓扑——两级高通(phone 500+300 / earphone 300+300) + 单低通
+    // v1.6.1: 采用两级高通(phone 500+300 / earphone 300+300) + 单低通
     // 移除原 clearhear 的 notch(100Hz)/powerNotch(50Hz)/transientLimiter 三级，
-    // 原作者版本在同一手机上验证可用，这几级激进压缩是把助听信号压到无声的元凶
+    // 这几级激进压缩会把助听信号压到无声，故移除
     this.hpf = this.ctx.createBiquadFilter();
     this.hpf.type = 'highpass';
     this.hpf.frequency.value = this.micMode === 'phone' ? 500 : 300;
@@ -1832,9 +1832,9 @@ const AudioEngine = {
 
     this.bands = [];
     this.monoMixer = this.ctx.createGain();
-    // v1.6.1: 完整对齐原作者输入增益——耳麦 +15dB(约5.6x)、手机麦 +35dB(约56x)
-    // 原作者靠"输入端高增益 + 主增益×0.1"这套组合在同一手机上正常助听；
-    // v1.6.0 把手机麦降到 0.32 是导致助听无声的原因，这里恢复原作者值
+    // v1.6.1: 输入增益——耳麦 +15dB(约5.6x)、手机麦 +35dB(约56x)
+    // "输入端高增益 + 主增益×0.1"这套组合兼顾音量与稳定性；
+    // v1.6.0 把手机麦降到 0.32 是导致助听无声的原因，这里恢复正常值
     this.monoMixer.gain.value = this.micMode === 'earphone' ? dbToLinear(15) : dbToLinear(35);
 
     BAND_CFG.forEach((cfg, i)=>{
@@ -1849,7 +1849,7 @@ const AudioEngine = {
       const analyser = this.ctx.createAnalyser();
       analyser.fftSize = 128;
 
-      // v1.6.1: 对齐原作者——移除每 band 的 limiter 压缩器（ratio 20 会把信号压死）
+      // v1.6.1: 移除每 band 的 limiter 压缩器（ratio 20 会把信号压死）
       this.lpf.connect(bp);
       bp.connect(agc);
       agc.connect(analyser);
@@ -1913,7 +1913,7 @@ const AudioEngine = {
     merger.connect(this.highShelf);
     this.highShelf.connect(this.masterGain);
 
-    // v1.6.0 —— 移植原作者两级主动防啸叫，根治外放/手机麦克风场景的嗡鸣与啸叫：
+    // v1.6.0 —— 两级主动防啸叫，根治外放/手机麦克风场景的嗡鸣与啸叫：
     // 1) 3ms 反馈延迟：破坏声学反馈环路的相位，使嗡鸣难以建立
     this.feedbackDelay = this.ctx.createDelay(0.01);
     this.feedbackDelay.delayTime.value = 0.003;
@@ -1949,7 +1949,7 @@ const AudioEngine = {
   startSoftStart(){
     if(!this.bands.length || !this.ctx) return;
     const t = this.ctx.currentTime;
-    // v1.6.1: 对齐原作者——agc 从 0.01 快速 ramp 到 0.5（1s），避免启动瞬间增益过高触发反馈
+    // v1.6.1: agc 从 0.01 快速 ramp 到 0.5（1s），避免启动瞬间增益过高触发反馈
     this.bands.forEach(ch=>{
       ch.agc.gain.cancelScheduledValues(t);
       ch.agc.gain.setValueAtTime(0.01, t);
@@ -1966,7 +1966,7 @@ const AudioEngine = {
     const sampleRate = this.ctx.sampleRate;
     const nyquist = sampleRate / 2;
     const binSize = nyquist / freqData.length;
-    // v1.6.0: 频段从 2000-5000Hz 放宽到 400-6000Hz，覆盖低频嗡鸣（原版只扫高频漏掉嗡嗡声）
+    // v1.6.0: 频段从 2000-5000Hz 放宽到 400-6000Hz，覆盖低频嗡鸣（旧版只扫高频漏掉嗡嗡声）
     // 起点 400Hz 与高通滤波一致；配合陷波主动抑制，即使误触发也只是轻压该频段，几乎无感
     const startBin = Math.floor(400 / binSize);
     const endBin = Math.floor(6000 / binSize);
