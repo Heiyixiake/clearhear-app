@@ -1,4 +1,4 @@
-<!-- 听得清 ClearHear v1.6.2 -->
+<!-- 听得清 ClearHear v1.6.3 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1597,7 +1597,7 @@ body.elder-mode .em-disclaimer {
 */
 
 // ====== VERSION ======
-const VERSION = 'v1.6.2';
+const VERSION = 'v1.6.3';
 
 // ====== AUDIO CONSTANTS (from v1.3.23, UNCHANGED) ======
 const DAMAGED_PROFILE = {
@@ -1765,6 +1765,11 @@ const AudioEngine = {
     }
     if(deviceId) constraints.audio.deviceId = {exact: deviceId};
 
+    // iOS 音频路由修复（WebKit bug 283037）：
+    // 录音(getUserMedia)期间 WebAudio 输出会被强制走手机外放、不走蓝牙耳机。
+    // 先把 audioSession 重置为 auto，getUserMedia 成功后设回 play-and-record，触发系统重新路由到耳机。
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'auto'; } catch(e){} }
+
     try{
       this.stream = await navigator.mediaDevices.getUserMedia(constraints);
     }catch(e){
@@ -1780,6 +1785,7 @@ const AudioEngine = {
       }
       catch(e2){ this.stop(); return false; }
     }
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch(e){} }
     // 获取麦克风流成功后，尝试 resume AudioContext
     // autoDetectMics 可能已消耗用户手势，此处为尽力尝试
     if (this.ctx && this.ctx.state === 'suspended') {
@@ -1796,8 +1802,7 @@ const AudioEngine = {
     this.protector.release.value = 0.02;
 
     this.masterGain = this.ctx.createGain();
-    // v1.6.1: 稳态主增益 = userGain（×0.1 仅软启动起点，1s 后回到 userGain）
-    this.masterGain.gain.value = this.userGain;
+    this.masterGain.gain.value = this.userGain * 0.1;
 
     this.outputAnalyser = this.ctx.createAnalyser();
     this.outputAnalyser.fftSize = 512;
@@ -1955,6 +1960,12 @@ const AudioEngine = {
       ch.agc.gain.setValueAtTime(0.01, t);
       ch.agc.gain.linearRampToValueAtTime(0.5, t + 1.0);
     });
+    const isPhone = this.micMode === 'phone';
+    if(this.masterGain){
+      this.masterGain.gain.cancelScheduledValues(t);
+      this.masterGain.gain.setValueAtTime(this.userGain * (isPhone ? 0.01 : 0.1), t);
+      this.masterGain.gain.linearRampToValueAtTime(this.userGain, t + 1.0);
+    }
   },
 
   startHowlDetector(){
@@ -2224,6 +2235,8 @@ const AudioEngine = {
     this.source = this.hpf = this.hpf2 = this.lpf = null;
     this.monoMixer = this.highShelf = this.masterGain = this.feedbackDelay = this.adaptiveNotch = this.protector = this.outputAnalyser = this.inputAnalyser = this.leftAnalyser = this.rightAnalyser = null;
     if(this.ctx){ try{ await this.ctx.close(); }catch(e){} this.ctx = null; }
+    // 释放麦克风后重置 audioSession，避免残留 play-and-record 导致外放音质变差/路由异常
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; navigator.audioSession.type = 'auto'; } catch(e){} }
   }
 };
 
@@ -2884,32 +2897,35 @@ async function autoDetectMics() {
   try {
     var tmp = await navigator.mediaDevices.getUserMedia({audio:true});
     tmp.getTracks().forEach(function(t) { t.stop(); });
+    // 等待设备列表更新（插拔耳机后需要时间）
+    await new Promise(function(r){ setTimeout(r, 100); });
     var devs = await getAudioDevices();
     if (devs.length === 0) {
       haState.phoneDeviceId = undefined;
       haState.earphoneDeviceId = undefined;
       return;
     }
-    // Identify devices by label, not by array order
     var phoneDev = null, earphoneDev = null;
+    var builtinKw = ['internal','built-in','内建','内置','default','communications','麦克风阵列','microphone array'];
+    var earphoneKw = ['headset','earphone','earbud','耳机','有线','外接','external','usb','bluetooth','thunderbolt','usb-c','type-c','line','jack','3.5mm','audio device','usb audio','realtek'];
     for (var i = 0; i < devs.length; i++) {
       var label = (devs[i].label || '').toLowerCase();
-      // Earphone/headset mic: contains headset, earphone, 耳机, 有线, earbud
-      if (label.includes('headset') || label.includes('earphone') || label.includes('earbud') ||
-          label.includes('耳机') || label.includes('有线') || label.includes('外接')) {
-        earphoneDev = devs[i];
-      } else {
-        // Phone/built-in mic: default, communications, or contains iPhone/内置
-        phoneDev = devs[i];
-      }
+      var isBuiltin = false, isEarphone = false;
+      for (var k = 0; k < builtinKw.length; k++) { if (label.includes(builtinKw[k])) { isBuiltin = true; break; } }
+      for (var k = 0; k < earphoneKw.length; k++) { if (label.includes(earphoneKw[k])) { isEarphone = true; break; } }
+      if (isEarphone) { earphoneDev = devs[i]; }
+      else if (isBuiltin) { phoneDev = devs[i]; }
+      else if (!phoneDev) { phoneDev = devs[i]; }
+      else if (!earphoneDev) { earphoneDev = devs[i]; }
     }
-    // If only one device, it's the phone mic
-    if (!phoneDev && !earphoneDev) {
-      phoneDev = devs[0];
-    }
+    // 如果只有一个设备且不是内置麦克风，优先作为耳麦
+    if (!phoneDev && !earphoneDev && devs.length === 1) { earphoneDev = devs[0]; }
+    if (!phoneDev && earphoneDev) { phoneDev = devs[0] === earphoneDev ? null : devs[0]; }
+    if (!phoneDev && !earphoneDev) { phoneDev = devs[0]; }
     haState.phoneDeviceId = phoneDev ? phoneDev.deviceId : (devs[0] ? devs[0].deviceId : undefined);
-    haState.earphoneDeviceId = earphoneDev ? earphoneDev.deviceId : haState.phoneDeviceId;
-    console.log('Mic detect: phone=' + (phoneDev ? phoneDev.label : 'none') + ', earphone=' + (earphoneDev ? earphoneDev.label : 'none'));
+    // 不再将耳麦设备ID回退到手机设备ID，避免耳机模式下使用手机麦克风
+    haState.earphoneDeviceId = earphoneDev ? earphoneDev.deviceId : undefined;
+    console.log('Mic detect: phone=' + (phoneDev ? phoneDev.label : 'none') + ' (' + haState.phoneDeviceId + '), earphone=' + (earphoneDev ? earphoneDev.label : 'none') + ' (' + haState.earphoneDeviceId + ')');
   } catch(e) {
     haState.phoneDeviceId = undefined;
     haState.earphoneDeviceId = undefined;
