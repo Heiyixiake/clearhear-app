@@ -1,4 +1,4 @@
-<!-- 听得清 ClearHear v1.6.1 -->
+<!-- 听得清 ClearHear v1.6.2 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1370,11 +1370,11 @@ body.elder-mode .em-disclaimer {
           <div class="setting-row">
             <div class="setting-label">啸叫保护</div>
             <div class="segmented" id="seg-howl">
-              <button class="segmented-btn" data-val="off" onclick="onHowlChange('off')">关闭</button>
+              <button class="segmented-btn active" data-val="off" onclick="onHowlChange('off')">关闭</button>
               <button class="segmented-btn" data-val="low" onclick="onHowlChange('low')">低</button>
-              <button class="segmented-btn active" data-val="high" onclick="onHowlChange('high')">高</button>
+              <button class="segmented-btn" data-val="high" onclick="onHowlChange('high')">高</button>
             </div>
-            <div class="setting-desc" id="howl-desc">-30dB能量阈值，敏感检测 · 默认开</div>
+            <div class="setting-desc" id="howl-desc">关闭啸叫保护 · 默认关</div>
           </div>
         </div>
 
@@ -1597,7 +1597,7 @@ body.elder-mode .em-disclaimer {
 */
 
 // ====== VERSION ======
-const VERSION = 'v1.6.1';
+const VERSION = 'v1.6.2';
 
 // ====== AUDIO CONSTANTS (from v1.3.23, UNCHANGED) ======
 const DAMAGED_PROFILE = {
@@ -1638,10 +1638,10 @@ const BAND_CFG = [
 
 const HOWL_SENSITIVITY = {
   off:    { energyDb:-999, peakRatio:99, label:'关', desc:'关闭啸叫保护' },
-  high:   { energyDb:-30, peakRatio:10, label:'高', desc:'-30dB能量阈值，敏感检测' },
-  low:    { energyDb:-26, peakRatio:14, label:'低', desc:'-26dB能量阈值，仅强啸叫' }
+  high:   { energyDb:-32, peakRatio:8, label:'高', desc:'-32dB能量阈值，敏感检测' },
+  low:    { energyDb:-24, peakRatio:16, label:'低', desc:'-24dB能量阈值，仅强啸叫' }
 };
-const HOWL_DEFAULT_SENSITIVITY = 'high'; // v1.6.0: 默认开启啸叫保护，防止声学反馈嗡鸣
+const HOWL_DEFAULT_SENSITIVITY = 'off'; // 默认关闭主动啸叫检测（人声基频会误触发）；靠反馈延迟+自适应陷波被动防御
 const HOWL_CHECK_INTERVAL = 10;
 const HOWL_CONFIRM_HITS = 2;
 const HOWL_RECOVER_MS = 1500;
@@ -1966,10 +1966,9 @@ const AudioEngine = {
     const sampleRate = this.ctx.sampleRate;
     const nyquist = sampleRate / 2;
     const binSize = nyquist / freqData.length;
-    // v1.6.0: 频段从 2000-5000Hz 放宽到 400-6000Hz，覆盖低频嗡鸣（旧版只扫高频漏掉嗡嗡声）
-    // 起点 400Hz 与高通滤波一致；配合陷波主动抑制，即使误触发也只是轻压该频段，几乎无感
-    const startBin = Math.floor(400 / binSize);
-    const endBin = Math.floor(6000 / binSize);
+    // 只扫 2000-5000Hz 高频啸叫——人声基频/共振峰在 400-1000Hz，扫低频会把说话误判成啸叫
+    const startBin = Math.floor(2000 / binSize);
+    const endBin = Math.floor(5000 / binSize);
     const energyDb = sens.energyDb;
     const peakRatio = sens.peakRatio;
 
@@ -3165,7 +3164,7 @@ function onHowlChange(sens) {
   }
   var desc = document.getElementById('howl-desc');
   var sensData = HOWL_SENSITIVITY[sens];
-  if (desc) desc.textContent = sensData.desc + ' · ' + (sens === 'high' ? '默认开' : '');
+  if (desc) desc.textContent = sensData.desc + ' · ' + (sens === 'off' ? '默认关' : '');
   AudioEngine.howlSensitivity = sens;
   if (haState.isRunning) {
     AudioEngine.startHowlDetector();
@@ -3530,7 +3529,7 @@ function stopDualVizAnimation() {
     ['手机麦克风 · 远离耳机喇叭，啸叫风险低', '用手机上的麦克风，不容易有尖叫声'],
     ['手机麦克风啸叫风险更低', '用手机上的麦克风，不容易有尖叫声'],
     ['接下来测试右耳，请保持佩戴', '接下来测右边耳朵，耳机别摘'],
-    ['-30dB能量阈值，敏感检测 · 默认开', '尖叫声已自动压住，不用管它'],
+    ['关闭啸叫保护 · 默认关', '现在没开，一般不用开'],
     ['请在安静环境下测试', '找个安静的地方'],
     ['手机音量调至 50% 左右', '把手机音量调到一半'],
     ['听到声音就点击按钮', '听到声音就按下面的大按钮'],
