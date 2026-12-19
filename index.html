@@ -1,4 +1,4 @@
-<!-- 听得清 ClearHear v1.5.0 -->
+<!-- 听得清 ClearHear v1.6.1 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1370,11 +1370,11 @@ body.elder-mode .em-disclaimer {
           <div class="setting-row">
             <div class="setting-label">啸叫保护</div>
             <div class="segmented" id="seg-howl">
-              <button class="segmented-btn active" data-val="off" onclick="onHowlChange('off')">关闭</button>
+              <button class="segmented-btn" data-val="off" onclick="onHowlChange('off')">关闭</button>
               <button class="segmented-btn" data-val="low" onclick="onHowlChange('low')">低</button>
-              <button class="segmented-btn" data-val="high" onclick="onHowlChange('high')">高</button>
+              <button class="segmented-btn active" data-val="high" onclick="onHowlChange('high')">高</button>
             </div>
-            <div class="setting-desc" id="howl-desc">关闭啸叫保护 · 默认关</div>
+            <div class="setting-desc" id="howl-desc">-30dB能量阈值，敏感检测 · 默认开</div>
           </div>
         </div>
 
@@ -1597,7 +1597,7 @@ body.elder-mode .em-disclaimer {
 */
 
 // ====== VERSION ======
-const VERSION = 'v1.5.0';
+const VERSION = 'v1.6.1';
 
 // ====== AUDIO CONSTANTS (from v1.3.23, UNCHANGED) ======
 const DAMAGED_PROFILE = {
@@ -1641,7 +1641,7 @@ const HOWL_SENSITIVITY = {
   high:   { energyDb:-30, peakRatio:10, label:'高', desc:'-30dB能量阈值，敏感检测' },
   low:    { energyDb:-26, peakRatio:14, label:'低', desc:'-26dB能量阈值，仅强啸叫' }
 };
-const HOWL_DEFAULT_SENSITIVITY = 'off';
+const HOWL_DEFAULT_SENSITIVITY = 'high'; // v1.6.0: 默认开启啸叫保护，防止声学反馈嗡鸣
 const HOWL_CHECK_INTERVAL = 10;
 const HOWL_CONFIRM_HITS = 2;
 const HOWL_RECOVER_MS = 1500;
@@ -1696,10 +1696,11 @@ const AudioEngine = {
   ctx:null, stream:null, source:null,
   userGain:1, deviceId:null, noiseSupp:'auto', micMode:'phone',
   howlSensitivity:HOWL_DEFAULT_SENSITIVITY,
-  hpf:null, notch:null, powerNotch:null, lpf:null, transientLimiter:null,
+  hpf:null, hpf2:null, lpf:null, // v1.6.1: 对齐原作者两级高通，移除 notch/powerNotch/transientLimiter
   bands:[], monoMixer:null,
   leftEqs:[], rightEqs:[],
   highShelf:null, masterGain:null, protector:null,
+  feedbackDelay:null, adaptiveNotch:null, // v1.6.0: 反馈延迟 + 自适应陷波，主动抑制声学反馈
   outputAnalyser:null, inputAnalyser:null, leftAnalyser:null, rightAnalyser:null,
   bgOsc:null, bgGain:null,
   agcInterval:null, latencyInterval:null, fadeInterval:null,
@@ -1795,6 +1796,7 @@ const AudioEngine = {
     this.protector.release.value = 0.02;
 
     this.masterGain = this.ctx.createGain();
+    // v1.6.1: 对齐原作者稳态主增益 = userGain（原作者的 ×0.1 仅软启动起点，1s 后回到 userGain）
     this.masterGain.gain.value = this.userGain;
 
     this.outputAnalyser = this.ctx.createAnalyser();
@@ -1805,49 +1807,35 @@ const AudioEngine = {
     this.inputAnalyser.fftSize = 512;
     this.inputAnalyser.smoothingTimeConstant = 0.3;
 
+    // v1.6.1: 完整对齐原作者拓扑——两级高通(phone 500+300 / earphone 300+300) + 单低通
+    // 移除原 clearhear 的 notch(100Hz)/powerNotch(50Hz)/transientLimiter 三级，
+    // 原作者版本在同一手机上验证可用，这几级激进压缩是把助听信号压到无声的元凶
     this.hpf = this.ctx.createBiquadFilter();
     this.hpf.type = 'highpass';
-    this.hpf.frequency.value = HPFREQ;
+    this.hpf.frequency.value = this.micMode === 'phone' ? 500 : 300;
     this.hpf.Q.value = 0.707;
 
-    this.notch = this.ctx.createBiquadFilter();
-    this.notch.type = 'notch';
-    this.notch.frequency.value = NOTCH_FREQ;
-    this.notch.Q.value = 2.0;
-
-    this.powerNotch = this.ctx.createBiquadFilter();
-    this.powerNotch.type = 'notch';
-    this.powerNotch.frequency.value = POWER_HUM_FREQ;
-    this.powerNotch.Q.value = 5.0;
+    this.hpf2 = this.ctx.createBiquadFilter();
+    this.hpf2.type = 'highpass';
+    this.hpf2.frequency.value = this.micMode === 'phone' ? 300 : 300;
+    this.hpf2.Q.value = 0.707;
 
     this.lpf = this.ctx.createBiquadFilter();
     this.lpf.type = 'lowpass';
     this.lpf.frequency.value = LPFREQ;
     this.lpf.Q.value = 0.7;
 
-    this.transientLimiter = this.ctx.createDynamicsCompressor();
-    this.transientLimiter.threshold.value = -30;
-    this.transientLimiter.knee.value = 6;
-    this.transientLimiter.ratio.value = 10;
-    this.transientLimiter.attack.value = 0.001;
-    this.transientLimiter.release.value = 0.04;
-
     this.source.connect(this.hpf);
     this.source.connect(this.inputAnalyser);
-    this.hpf.connect(this.notch);
-    this.notch.connect(this.powerNotch);
-    this.powerNotch.connect(this.lpf);
-    this.lpf.connect(this.transientLimiter);
+    this.hpf.connect(this.hpf2);
+    this.hpf2.connect(this.lpf);
 
     this.bands = [];
     this.monoMixer = this.ctx.createGain();
-    // Earphone mic is typically much quieter than phone mic, boost accordingly
-    // Phone mic: lower gain to prevent feedback loop (speaker → mic → speaker)
-    if (this.micMode === 'earphone') {
-      this.monoMixer.gain.value = MONO_MIXER_GAIN * 2.5;
-    } else {
-      this.monoMixer.gain.value = MONO_MIXER_GAIN * 2.5;
-    }
+    // v1.6.1: 完整对齐原作者输入增益——耳麦 +15dB(约5.6x)、手机麦 +35dB(约56x)
+    // 原作者靠"输入端高增益 + 主增益×0.1"这套组合在同一手机上正常助听；
+    // v1.6.0 把手机麦降到 0.32 是导致助听无声的原因，这里恢复原作者值
+    this.monoMixer.gain.value = this.micMode === 'earphone' ? dbToLinear(15) : dbToLinear(35);
 
     BAND_CFG.forEach((cfg, i)=>{
       const bp = this.ctx.createBiquadFilter();
@@ -1858,24 +1846,17 @@ const AudioEngine = {
       const agc = this.ctx.createGain();
       agc.gain.value = 0.35;
 
-      const lim = this.ctx.createDynamicsCompressor();
-      lim.threshold.value = cfg.limiterDb;
-      lim.knee.value = 0;
-      lim.ratio.value = 20;
-      lim.attack.value = 0.002;
-      lim.release.value = 0.03;
-
       const analyser = this.ctx.createAnalyser();
       analyser.fftSize = 128;
 
-      this.transientLimiter.connect(bp);
+      // v1.6.1: 对齐原作者——移除每 band 的 limiter 压缩器（ratio 20 会把信号压死）
+      this.lpf.connect(bp);
       bp.connect(agc);
-      agc.connect(lim);
-      lim.connect(analyser);
+      agc.connect(analyser);
       analyser.connect(this.monoMixer);
 
       this.bands.push({
-        cfg: cfg, bp: bp, agc: agc, limiter: lim, analyser: analyser,
+        cfg: cfg, bp: bp, agc: agc, analyser: analyser,
         smoothRMS: 0, currentGain: 0.35,
         gateOpen: cfg.gateAtten, isElderly: mode !== 'normal'
       });
@@ -1931,7 +1912,21 @@ const AudioEngine = {
 
     merger.connect(this.highShelf);
     this.highShelf.connect(this.masterGain);
-    this.masterGain.connect(this.protector);
+
+    // v1.6.0 —— 移植原作者两级主动防啸叫，根治外放/手机麦克风场景的嗡鸣与啸叫：
+    // 1) 3ms 反馈延迟：破坏声学反馈环路的相位，使嗡鸣难以建立
+    this.feedbackDelay = this.ctx.createDelay(0.01);
+    this.feedbackDelay.delayTime.value = 0.003;
+    // 2) 自适应陷波：检测到啸叫时把陷波器瞄准该频率主动压掉（而非粗暴静音）
+    this.adaptiveNotch = this.ctx.createBiquadFilter();
+    this.adaptiveNotch.type = 'notch';
+    this.adaptiveNotch.frequency.value = 4000;
+    this.adaptiveNotch.Q.value = 8.0;
+    this.adaptiveNotch.gain.value = -40;
+
+    this.masterGain.connect(this.feedbackDelay);
+    this.feedbackDelay.connect(this.adaptiveNotch);
+    this.adaptiveNotch.connect(this.protector);
     this.protector.connect(this.ctx.destination);
     this.protector.connect(this.outputAnalyser);
 
@@ -1954,10 +1949,11 @@ const AudioEngine = {
   startSoftStart(){
     if(!this.bands.length || !this.ctx) return;
     const t = this.ctx.currentTime;
+    // v1.6.1: 对齐原作者——agc 从 0.01 快速 ramp 到 0.5（1s），避免启动瞬间增益过高触发反馈
     this.bands.forEach(ch=>{
       ch.agc.gain.cancelScheduledValues(t);
-      ch.agc.gain.setValueAtTime(0.2, t);
-      ch.agc.gain.linearRampToValueAtTime(0.5, t + 3.0);
+      ch.agc.gain.setValueAtTime(0.01, t);
+      ch.agc.gain.linearRampToValueAtTime(0.5, t + 1.0);
     });
   },
 
@@ -1970,8 +1966,10 @@ const AudioEngine = {
     const sampleRate = this.ctx.sampleRate;
     const nyquist = sampleRate / 2;
     const binSize = nyquist / freqData.length;
-    const startBin = Math.floor(2000 / binSize);
-    const endBin = Math.floor(5000 / binSize);
+    // v1.6.0: 频段从 2000-5000Hz 放宽到 400-6000Hz，覆盖低频嗡鸣（原版只扫高频漏掉嗡嗡声）
+    // 起点 400Hz 与高通滤波一致；配合陷波主动抑制，即使误触发也只是轻压该频段，几乎无感
+    const startBin = Math.floor(400 / binSize);
+    const endBin = Math.floor(6000 / binSize);
     const energyDb = sens.energyDb;
     const peakRatio = sens.peakRatio;
 
@@ -2013,36 +2011,30 @@ const AudioEngine = {
     this.howlCount++;
     this.howlStartTime = 0;
     console.log('啸叫检测! 次数:', this.howlCount, '频率:', Math.round(this.howlPeakFreq) + 'Hz');
-    if(this.masterGain && this.ctx){
-      this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    // v1.6.0: 自适应陷波主动抑制——把陷波器瞄准啸叫峰值频率并压掉，不再粗暴静音
+    if(this.adaptiveNotch && this.ctx){
+      this.adaptiveNotch.frequency.setTargetAtTime(this.howlPeakFreq, this.ctx.currentTime, 0.005);
+      this.adaptiveNotch.gain.setTargetAtTime(-40, this.ctx.currentTime, 0.005);
     }
     // Update UI
     const banner = document.getElementById('howl-banner');
     if(banner){
       banner.classList.add('show');
-      banner.textContent = '检测到啸叫 (' + Math.round(this.howlPeakFreq) + 'Hz)，已自动静音';
+      banner.textContent = '检测到啸叫 (' + Math.round(this.howlPeakFreq) + 'Hz)，已主动抑制';
     }
     const statusEl = document.getElementById('ha-status');
     if(statusEl){
       statusEl.textContent = '啸叫保护中...';
       statusEl.className = 'ha-status warn';
     }
+    // v1.6.0: 陷波主动抑制生效后，前几次交给陷波处理并自动恢复，不再第2次就粗暴停止
+    // 仅在累计达到上限（持续真不稳定）时才停止，避免助听频繁中断
     if(this.howlCount >= HOWL_MAX_COUNT){
       setTimeout(async ()=>{
         if(this.isRunning){
           await autoStopHowl();
         }
       }, 500);
-      return;
-    }
-    // If howlCount >= 2, stop completely instead of recovering (too unstable)
-    if(this.howlCount >= 2){
-      setTimeout(async ()=>{
-        if(this.isRunning){
-          await autoStopHowl();
-        }
-      }, 300);
       return;
     }
     setTimeout(()=>{
@@ -2053,11 +2045,9 @@ const AudioEngine = {
 
   recoverFromHowl(){
     this.isSuppressed = false;
-    if(this.masterGain && this.ctx){
-      const t = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(t);
-      this.masterGain.gain.setValueAtTime(0, t);
-      this.masterGain.gain.linearRampToValueAtTime(this.userGain * 0.6, t + 0.5);
+    // v1.6.0: 逐渐释放陷波器，恢复该频段；不再操作 masterGain（啸叫时未静音）
+    if(this.adaptiveNotch && this.ctx){
+      this.adaptiveNotch.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
     }
     const banner = document.getElementById('howl-banner');
     if(banner) banner.classList.remove('show');
@@ -2220,11 +2210,11 @@ const AudioEngine = {
     try{ if(this.bgOsc){ this.bgOsc.stop(); this.bgOsc.disconnect(); } }catch(e){} this.bgOsc = null;
     try{ if(this.bgGain) this.bgGain.disconnect(); }catch(e){} this.bgGain = null;
     if(this.stream){ this.stream.getTracks().forEach(t=>t.stop()); this.stream = null; }
-    const nodes = [this.source, this.hpf, this.notch, this.powerNotch, this.lpf, this.transientLimiter,
-      this.monoMixer, this.highShelf, this.masterGain, this.protector, this.outputAnalyser, this.inputAnalyser,
-      this.leftAnalyser, this.rightAnalyser];
+    const nodes = [this.source, this.hpf, this.hpf2, this.lpf,
+      this.monoMixer, this.highShelf, this.masterGain, this.feedbackDelay, this.adaptiveNotch,
+      this.protector, this.outputAnalyser, this.inputAnalyser, this.leftAnalyser, this.rightAnalyser];
     if(this.bands) this.bands.forEach(ch=>{
-      nodes.push(ch.bp, ch.agc, ch.limiter, ch.analyser);
+      nodes.push(ch.bp, ch.agc, ch.analyser);
     });
     [this.leftEqs, this.rightEqs].forEach(arr=>{
       arr.forEach(f=>nodes.push(f));
@@ -2232,8 +2222,8 @@ const AudioEngine = {
     nodes.forEach(n=>{ try{ if(n) n.disconnect(); }catch(e){} });
     this.bands = [];
     this.leftEqs = []; this.rightEqs = [];
-    this.source = this.hpf = this.notch = this.powerNotch = this.lpf = this.transientLimiter = null;
-    this.monoMixer = this.highShelf = this.masterGain = this.protector = this.outputAnalyser = this.inputAnalyser = this.leftAnalyser = this.rightAnalyser = null;
+    this.source = this.hpf = this.hpf2 = this.lpf = null;
+    this.monoMixer = this.highShelf = this.masterGain = this.feedbackDelay = this.adaptiveNotch = this.protector = this.outputAnalyser = this.inputAnalyser = this.leftAnalyser = this.rightAnalyser = null;
     if(this.ctx){ try{ await this.ctx.close(); }catch(e){} this.ctx = null; }
   }
 };
@@ -3175,7 +3165,7 @@ function onHowlChange(sens) {
   }
   var desc = document.getElementById('howl-desc');
   var sensData = HOWL_SENSITIVITY[sens];
-  if (desc) desc.textContent = sensData.desc + ' · ' + (sens === 'off' ? '默认关' : '');
+  if (desc) desc.textContent = sensData.desc + ' · ' + (sens === 'high' ? '默认开' : '');
   AudioEngine.howlSensitivity = sens;
   if (haState.isRunning) {
     AudioEngine.startHowlDetector();
@@ -3540,7 +3530,7 @@ function stopDualVizAnimation() {
     ['手机麦克风 · 远离耳机喇叭，啸叫风险低', '用手机上的麦克风，不容易有尖叫声'],
     ['手机麦克风啸叫风险更低', '用手机上的麦克风，不容易有尖叫声'],
     ['接下来测试右耳，请保持佩戴', '接下来测右边耳朵，耳机别摘'],
-    ['关闭啸叫保护 · 默认关', '现在没开，一般不用开'],
+    ['-30dB能量阈值，敏感检测 · 默认开', '尖叫声已自动压住，不用管它'],
     ['请在安静环境下测试', '找个安静的地方'],
     ['手机音量调至 50% 左右', '把手机音量调到一半'],
     ['听到声音就点击按钮', '听到声音就按下面的大按钮'],
